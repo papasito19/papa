@@ -1,10 +1,11 @@
 import asyncio
+import hmac
 import json
 import os
 import boto3
 from botocore.config import Config
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse
 
 app = FastAPI()
 
@@ -28,9 +29,12 @@ s3 = (
     else None
 )
 
-agent_ws: WebSocket | None = None
+client_ws: WebSocket | None = None
 viewers: set[WebSocket] = set()
-stream_state = {"screen": False, "cam": False, "mic": False}
+
+
+def check_token(token: str) -> bool:
+    return bool(SECRET_TOKEN) and hmac.compare_digest(token, SECRET_TOKEN)
 
 
 @app.get("/")
@@ -39,20 +43,24 @@ async def get_dashboard():
         return HTMLResponse(f.read())
 
 
-@app.get("/api/agent-code")
-async def get_agent_code(token: str = Query(...)):
-    if not SECRET_TOKEN or token != SECRET_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-    with open("agent.py", "r", encoding="utf-8") as f:
-        return PlainTextResponse(f.read())
+@app.get("/health")
+async def health_check():
+    return {"status": "ok", "client_connected": client_ws is not None}
 
 
 @app.post("/api/upload")
-async def upload_vault_item(request: Request, key: str = Query(...), token: str = Query(...)):
-    if not SECRET_TOKEN or token != SECRET_TOKEN:
+async def upload_vault_item(
+    request: Request,
+    key: str = Query(...),
+    token: str = Query(...),
+):
+    if not check_token(token):
         raise HTTPException(status_code=401, detail="Unauthorized")
     if not s3 or not B2_BUCKET:
         raise HTTPException(status_code=500, detail="Backblaze B2 env vars not configured")
+    if ".." in key or not key.startswith(("snaps/", "logs/", "files/")):
+        raise HTTPException(status_code=400, detail="Invalid object key")
+
     body = await request.body()
     ctype = "image/jpeg" if key.endswith(".jpg") else "application/json"
     try:
@@ -64,7 +72,7 @@ async def upload_vault_item(request: Request, key: str = Query(...), token: str 
 
 @app.get("/api/vault")
 async def get_vault_items(date: str = Query(...), token: str = Query(...)):
-    if not SECRET_TOKEN or token != SECRET_TOKEN:
+    if not check_token(token):
         raise HTTPException(status_code=401, detail="Unauthorized")
     if not s3 or not B2_BUCKET:
         raise HTTPException(status_code=500, detail="Backblaze B2 env vars not configured")
@@ -76,7 +84,7 @@ async def get_vault_items(date: str = Query(...), token: str = Query(...)):
             url = s3.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": B2_BUCKET, "Key": obj["Key"]},
-                ExpiresIn=900,
+                ExpiresIn=900,  # 15-minute expiring link
             )
             results[category].append(
                 {
@@ -89,24 +97,16 @@ async def get_vault_items(date: str = Query(...), token: str = Query(...)):
     return results
 
 
-@app.websocket("/ws/agent")
-async def agent_endpoint(ws: WebSocket, token: str = Query(...)):
-    global agent_ws
-    if not SECRET_TOKEN or token != SECRET_TOKEN:
+@app.websocket("/ws/client")
+async def client_endpoint(ws: WebSocket, token: str = Query(...)):
+    global client_ws
+    if not check_token(token):
         await ws.close(code=1008)
         return
+
     await ws.accept()
-    agent_ws = ws
-
-    if not viewers:
-        for k in stream_state:
-            stream_state[k] = False
-    else:
-        for k, v in stream_state.items():
-            await ws.send_text(json.dumps({"action": "toggle", "target": k, "value": v}))
-
+    client_ws = ws
     await broadcast_text(json.dumps({"type": "status", "online": True}))
-    await broadcast_text(json.dumps({"type": "state", **stream_state}))
 
     try:
         while True:
@@ -120,51 +120,33 @@ async def agent_endpoint(ws: WebSocket, token: str = Query(...)):
     except Exception:
         pass
     finally:
-        if agent_ws is ws:
-            agent_ws = None
+        if client_ws is ws:
+            client_ws = None
             await broadcast_text(json.dumps({"type": "status", "online": False}))
 
 
 @app.websocket("/ws/viewer")
 async def viewer_endpoint(ws: WebSocket, token: str = Query(...)):
-    if not SECRET_TOKEN or token != SECRET_TOKEN:
+    if not check_token(token):
         await ws.close(code=1008)
         return
+
     await ws.accept()
     viewers.add(ws)
-    await ws.send_text(json.dumps({"type": "status", "online": agent_ws is not None}))
-    await ws.send_text(json.dumps({"type": "state", **stream_state}))
+    await ws.send_text(json.dumps({"type": "status", "online": client_ws is not None}))
 
     try:
         while True:
             raw_cmd = await ws.receive_text()
-            try:
-                cmd = json.loads(raw_cmd)
-            except Exception:
-                continue
-
-            if cmd.get("action") == "toggle" and cmd.get("target") in stream_state:
-                stream_state[cmd["target"]] = bool(cmd.get("value"))
-                await broadcast_text(json.dumps({"type": "state", **stream_state}))
-
-            if agent_ws:
+            if client_ws:
                 try:
-                    await agent_ws.send_text(json.dumps(cmd))
+                    await client_ws.send_text(raw_cmd)
                 except Exception:
                     pass
     except WebSocketDisconnect:
         pass
     finally:
         viewers.discard(ws)
-        if not viewers:
-            for k in stream_state:
-                stream_state[k] = False
-            if agent_ws:
-                for k in stream_state:
-                    try:
-                        await agent_ws.send_text(json.dumps({"action": "toggle", "target": k, "value": False}))
-                    except Exception:
-                        pass
 
 
 async def broadcast_bytes(data: bytes):
