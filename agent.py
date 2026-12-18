@@ -32,8 +32,8 @@ except Exception:
     pass
 
 RENDER_DOMAIN = "device-relay.onrender.com"
-MONITOR_TOKEN = "SorryUcannothaveit123!"
-NTFY_TOPIC = "leno-guard-8841"
+MONITOR_TOKEN = "papasito@123!"
+# NTFY_TOPIC = "leno-guard-8841"
 SERVER_WS_URL = f"wss://{RENDER_DOMAIN}/ws/agent?token={MONITOR_TOKEN}"
 
 QUEUE_DIR = Path(r"C:\ProgramData\WinSysSvc\queue")
@@ -61,17 +61,17 @@ class _POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 
-def send_ntfy_alert(message: str):
-    try:
-        req = urllib.request.Request(
-            f"https://ntfy.sh/{NTFY_TOPIC}",
-            data=message.encode("utf-8"),
-            headers={"Title": "Lenovo Active Alert", "Priority": "high"},
-            method="POST",
-        )
-        urllib.request.urlopen(req, timeout=5)
-    except Exception:
-        pass
+# def send_ntfy_alert(message: str):
+#     try:
+#         req = urllib.request.Request(
+#             f"https://ntfy.sh/{NTFY_TOPIC}",
+#             data=message.encode("utf-8"),
+#             headers={"Title": "Lenovo Active Alert", "Priority": "high"},
+#             method="POST",
+#         )
+#         urllib.request.urlopen(req, timeout=5)
+#     except Exception:
+#         pass
 
 
 def get_win_front_app() -> str:
